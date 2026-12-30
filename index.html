@@ -83,6 +83,22 @@ h1 span{color:#7ce4d6;font-size:.75em;letter-spacing:2px}
  position:fixed;right:13px;top:118px;
  padding:9px 13px;font-size:12px;border-radius:12px
 }
+#weather{
+ position:fixed;left:13px;top:118px;
+ padding:9px 13px;font-size:12px;border-radius:12px;
+ background:#173947e8;max-width:190px
+}
+#pause{
+ position:fixed;right:13px;top:168px;
+ padding:9px 13px;font-size:12px;border-radius:12px
+}
+#weatherHint{
+ position:fixed;left:13px;top:163px;
+ color:#e5f6f7;background:#102429c9;
+ border:1px solid #ffffff25;border-radius:10px;
+ padding:6px 9px;font-size:10px;font-weight:800;
+ letter-spacing:.5px;pointer-events:none
+}
 small{display:block;color:#a6c3c9;margin-top:16px;font-size:11px}
 [hidden]{display:none!important}
 </style>
@@ -112,6 +128,9 @@ small{display:block;color:#a6c3c9;margin-top:16px;font-size:11px}
 
 <div id="toast"></div>
 <button id="sound">SOUND ON</button>
+<button id="weather" title="Change game weather">🌧️ WEATHER: RAIN</button>
+<button id="pause" title="Pause game">Ⅱ PAUSE</button>
+<div id="weatherHint">TAP WEATHER TO CHANGE</div>
 
 <div id="controls">
  <button id="left" aria-label="Move left">&#9664;</button>
@@ -130,6 +149,8 @@ small{display:block;color:#a6c3c9;margin-top:16px;font-size:11px}
    <p><b>03. Dodge</b> - Avoid potholes, cows and yellow-green autos.</p>
    <p><b>04. Balance</b> - Boost with W or Up. Speed and sharp turns spill chai.</p>
    <p><b>05. Survive</b> - Don't let your heat reach zero or your spill reach 100%.</p>
+   <p><b>06. Power-up</b> - Collect blue shields to block one crash.</p>
+   <p><b>07. Pause</b> - Press P or tap PAUSE whenever you need a break.</p>
   </div>
   <p id="best"></p>
   <button id="start">START DELIVERY</button>
@@ -160,6 +181,27 @@ const rnd=(a,b)=>a+Math.random()*(b-a);
 let x,lane,heat,spill,score,n,d,rows,next,fast,live,lastTurn,t;
 let best=0,toastTime=0,clock=0;
 let sound=true,audio,rainGain;
+let paused=false,shieldActive=false,combo=0,comboTimer=0;
+
+// In-game weather rotation. Tap the weather button to choose the next condition.
+const weatherTypes=[
+ {name:'SUNNY',icon:'☀️',heat:3.1,slip:0.8,rain:0,snow:0},
+ {name:'RAIN',icon:'🌧️',heat:4,slip:1.35,rain:1,snow:0},
+ {name:'STORM',icon:'⛈️',heat:4.8,slip:1.7,rain:1.8,snow:0},
+ {name:'FOG',icon:'🌫️',heat:3.7,slip:1.15,rain:.15,snow:0},
+ {name:'WINTER',icon:'❄️',heat:6,slip:1.05,rain:0,snow:1}
+];
+let weatherIndex=1,weatherClock=0,lightning=0;
+let weather=weatherTypes[weatherIndex];
+function setWeather(index,announce=true){
+ weatherIndex=(index+weatherTypes.length)%weatherTypes.length;
+ weather=weatherTypes[weatherIndex];
+ $('weather').textContent=weather.icon+' WEATHER: '+weather.name;
+ if(announce&&live){
+  $('toast').textContent=weather.name+' WEATHER!';
+  toastTime=1.5;
+ }
+}
 try{best=Number(localStorage.getItem('chaiRushBest'))||0}catch(e){}
 $('best').textContent='BEST SCORE: '+best;
 
@@ -167,6 +209,8 @@ function reset(){
  x=lane=score=n=d=spill=t=0;
  heat=100;next=24;rows=[];
  fast=false;live=true;lastTurn=-1;
+ paused=false;shieldActive=false;combo=0;comboTimer=0;
+ $('pause').textContent='Ⅱ PAUSE';
  toastTime=0;
  $('toast').textContent='';
 }
@@ -174,7 +218,7 @@ function reset(){
 function turn(a){
  if(!live||Math.abs(lane+a)>1)return;
  lane+=a;
- spill+=t-lastTurn<.42?15:fast?9:3;
+ spill+=(t-lastTurn<.42?15:fast?9:3)*weather.slip;
  lastTurn=t;
  tone(300,.06,.025);
 }
@@ -182,14 +226,18 @@ function turn(a){
 function tick(h){
  t+=h;
  d+=h*(fast?16:10);
- heat-=h*4;
- spill=Math.max(0,spill+h*(fast?6:-3));
+ comboTimer-=h;
+ if(comboTimer<=0)combo=0;
+ heat-=h*weather.heat;
+ spill=Math.max(0,spill+h*(fast?6*weather.slip:-3));
  x+=Math.sign(lane-x)*Math.min(Math.abs(lane-x),h*4);
 
  while(next<d+85){
   let i=Math.round(next/24);
   let a=Math.floor(Math.random()*3)-1;
-  if(i%3===0){
+  if(i%5===0){
+   rows.push([next,Math.floor(Math.random()*3)-1,4]);
+  }else if(i%3===0){
    rows.push([next,Math.random()<.5?-1:1,3]);
   }else{
    rows.push([next,a,
@@ -204,18 +252,36 @@ function tick(h){
  while(rows.length&&rows[0][0]<=d){
   let [,a,k]=rows.shift();
   if(Math.abs(x-a)<.56){
-   if(k!==3){
-    return end(['Pothole!','Cow crossing!','Auto collision!'][k]);
+   if(k===4){
+    shieldActive=true;
+    score+=50;
+    $('toast').textContent='🛡️ SHIELD COLLECTED!';
+    toastTime=1.5;
+    tone(620,.16,.07);
+   }else if(k!==3){
+    if(shieldActive){
+     shieldActive=false;
+     spill=Math.min(75,spill+12);
+     $('toast').textContent='SHIELD SAVED YOU!';
+     toastTime=1.5;
+     tone(520,.22,.08);
+    }else{
+     return end(['Pothole!','Cow crossing!','Auto collision!'][k]);
+    }
+   }else{
+    comboTimer=4;
+    combo++;
+    let multiplier=Math.min(5,combo);
+    let reward=(100+Math.ceil(heat))*multiplier;
+    score+=reward;
+    n++;
+    heat=100;
+    spill=Math.max(0,spill-20);
+    tone(880,.14,.09);
+    setTimeout(()=>tone(1320,.2,.06),105);
+    $('toast').textContent='CHAI DELIVERED! x'+multiplier+'  +'+reward;
+    toastTime=1.5;
    }
-   let reward=100+Math.ceil(heat);
-   score+=reward;
-   n++;
-   heat=100;
-   spill=Math.max(0,spill-20);
-   tone(880,.14,.09);
-   setTimeout(()=>tone(1320,.2,.06),105);
-   $('toast').textContent='CHAI DELIVERED! +'+reward;
-   toastTime=1.5;
   }
  }
  if(heat<=0||spill>=100){
@@ -227,7 +293,8 @@ function tick(h){
 
 function updateHUD(){
  $('points').textContent=score;
- $('orders').textContent=n+' '+(n===1?'DELIVERY':'DELIVERIES');
+ $('orders').textContent=n+' '+(n===1?'DELIVERY':'DELIVERIES')+
+  (shieldActive?'  🛡️ SHIELD':'')+(combo>1?'  x'+Math.min(5,combo)+' COMBO':'');
  $('heat').style.width=clamp(heat,0,100)+'%';
  $('spill').style.width=clamp(spill,0,100)+'%';
  $('hv').textContent=Math.ceil(Math.max(0,heat))+'%';
@@ -235,7 +302,8 @@ function updateHUD(){
 }
 
 function end(reason){
- live=false;fast=false;
+ live=false;fast=false;paused=false;
+ $('pause').textContent='Ⅱ PAUSE';
  best=Math.max(score,best);
  try{localStorage.setItem('chaiRushBest',best)}catch(e){}
  $('message').textContent=reason+' Score: '+score+' | Delivered: '+n;
@@ -247,7 +315,27 @@ function end(reason){
  updateHUD();
 }
 
+function pauseGame(){
+ if(!live)return;
+ paused=!paused;
+ fast=false;
+ if(paused){
+  $('message').textContent='Delivery paused. Take a breather!';
+  $('start').textContent='RESUME DELIVERY';
+  $('overlay').hidden=false;
+  $('pause').textContent='▶ RESUME';
+ }else{
+  $('overlay').hidden=true;
+  $('pause').textContent='Ⅱ PAUSE';
+ }
+}
 function start(){
+ if(live&&paused){
+  paused=false;
+  $('overlay').hidden=true;
+  $('pause').textContent='Ⅱ PAUSE';
+  return;
+ }
  initAudio();
  reset();
  $('overlay').hidden=true;
@@ -287,6 +375,11 @@ function tone(freq,duration=.14,volume=.06){
  osc.start();osc.stop(audio.currentTime+duration);
 }
 
+$('pause').onclick=pauseGame;
+$('weather').onclick=()=>{
+ setWeather(weatherIndex+1);
+ weatherClock=0;
+};
 $('sound').onclick=()=>{
  sound=!sound;
  initAudio();
@@ -410,6 +503,12 @@ function object(a,z,k){
   for(let i=-2;i<=2;i++)rect(i*.052,-.55,.024,.12,'#253f3c');
  }
 
+ if(k===4){
+  ellipse(0,-.48,.52,.52,'#4ad9f044');
+  poly([[0,-1.12],[.42,-.92],[.35,-.34],[0,-.08],[-.35,-.34],[-.42,-.92]],'#48c9ed');
+  poly([[0,-.98],[.29,-.83],[.24,-.4],[0,-.2],[-.24,-.4],[-.29,-.83]],'#e5fbff');
+  text('✦',0,-.54,.42,'#1682a1');
+ }
  if(k===3){
   ellipse(0,0,.61,.18,'#54f7a54a');
   rect(-.42,-.86,.07,.86,'#735032');
@@ -507,19 +606,39 @@ const drops=Array.from({length:165},()=>({
 }));
 
 function rain(){
+ if(weather.rain<=0)return;
  c.lineWidth=1;
- for(let r of drops){
-  let y=((r.y+clock*r.v)%1)*H;
-  let x=((r.x-clock*.13)%1+1)%1*W;
-  line(x,y,x-4,y+r.l,'#d6efff55',1);
+ let count=Math.floor(drops.length*weather.rain);
+ for(let i=0;i<count;i++){
+  let r=drops[i];
+  let y=((r.y+clock*r.v*(weather.name==='STORM'?1.65:1))%1)*H;
+  let x=((r.x-clock*(weather.name==='STORM'?.28:.13))%1+1)%1*W;
+  line(x,y,x-4*(weather.name==='STORM'?1.7:1),y+r.l,
+   weather.name==='STORM'?'#d6efff88':'#d6efff55',1);
+ }
+}
+function snow(){
+ if(!weather.snow)return;
+ for(let i=0;i<75;i++){
+  let x=(drops[i].x*W+Math.sin(clock+drops[i].y*8)*18+W)%W;
+  let y=((drops[i].y+clock*.12*drops[i].v)%1)*H;
+  ellipse(x,y,2.2,2.2,'#ffffffc9');
  }
 }
 
 function scene(){
  let sky=c.createLinearGradient(0,0,0,H);
- sky.addColorStop(0,'#344c60');
- sky.addColorStop(.35,'#a4bbc0');
- sky.addColorStop(1,'#6d93a1');
+ if(weather.name==='SUNNY'){
+  sky.addColorStop(0,'#55a9d8');sky.addColorStop(.45,'#c9e5dc');sky.addColorStop(1,'#9ab8a0');
+ }else if(weather.name==='FOG'){
+  sky.addColorStop(0,'#87999d');sky.addColorStop(.45,'#c4ceca');sky.addColorStop(1,'#aab9b4');
+ }else if(weather.name==='WINTER'){
+  sky.addColorStop(0,'#526d86');sky.addColorStop(.45,'#b7cbd1');sky.addColorStop(1,'#91a9b4');
+ }else if(weather.name==='STORM'){
+  sky.addColorStop(0,'#182b43');sky.addColorStop(.45,'#526c7a');sky.addColorStop(1,'#536a70');
+ }else{
+  sky.addColorStop(0,'#344c60');sky.addColorStop(.35,'#a4bbc0');sky.addColorStop(1,'#6d93a1');
+ }
  rect(0,0,W,H,sky);
 
  // Distant skyline
@@ -596,6 +715,20 @@ function scene(){
 
  player();
  rain();
+ snow();
+
+ if(weather.name==='FOG'){
+  let mist=c.createLinearGradient(0,horizon-20,0,H);
+  mist.addColorStop(0,'#dce8e6a8');
+  mist.addColorStop(.45,'#dce8e68a');
+  mist.addColorStop(1,'#dce8e620');
+  rect(0,horizon-20,W,H-horizon+20,mist);
+ }
+ if(weather.name==='STORM'){
+  lightning-=1/60;
+  if(lightning<=0&&Math.random()<.012)lightning=.12;
+  if(lightning>0)rect(0,0,W,H,'#dceeff55');
+ }
 
  if(fast){
   for(let i=0;i<12;i++){
@@ -613,8 +746,10 @@ addEventListener('keydown',e=>{
  if(['ArrowLeft','ArrowRight','ArrowUp','Enter',' '].includes(e.key))
   e.preventDefault();
  let k=e.key.toLowerCase();
+ if(k==='enter'&&live&&paused){start();return}
  if(k==='enter'&&!live){start();return}
- if(!live)return;
+ if(k==='p'){pauseGame();return}
+ if(!live||paused)return;
  if(!e.repeat){
   if(k==='arrowleft'||k==='a')turn(-1);
   if(k==='arrowright'||k==='d')turn(1);
@@ -643,11 +778,17 @@ $('start').onclick=start;
 // Game loop
 reset();
 live=false;
+setWeather(1,false);
 let last=performance.now();
 function frame(now){
  let dt=Math.min(.05,(now-last)/1000);
  last=now;clock+=dt;
- if(live){
+ if(live&&!paused){
+  weatherClock+=dt;
+  if(weatherClock>=24){
+   weatherClock=0;
+   setWeather(weatherIndex+1);
+  }
   let remaining=dt;
   while(remaining>0&&live){
    let step=Math.min(remaining,1/60);
@@ -657,6 +798,10 @@ function frame(now){
   updateHUD();
  }
  scene();
+ if(paused){
+  rect(0,0,W,H,'#06192366');
+  text('PAUSED',W/2,H*.48,Math.min(42,W*.1),'#ffe0a0');
+ }
  requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
